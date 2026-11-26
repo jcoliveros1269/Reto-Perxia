@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Registro de Contratos Vigentes · Agente Periferia</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="rail" aria-label="Panel de control y auditoría">
+        <div class="brand">
+          <div class="brand-mark">RC</div>
+          <div>
+            <h1>Registro de Contratos</h1>
+            <p>Buzón Único · Periferia</p>
+          </div>
+        </div>
+
+        <section class="rail-card" aria-label="Estado del sistema">
+          <div class="rail-label">Motor LLM</div>
+          <div class="status-row">
+            <span id="health-dot" class="status-dot"></span>
+            <span id="health-text" class="mono-sm">Verificando...</span>
+          </div>
+          <div id="health-sub" class="rail-sub"></div>
+        </section>
+
+        <section class="rail-card" aria-label="Presupuesto de sesión">
+          <div class="rail-label">Sesión activa</div>
+          <div class="mono-sm" id="session-id-label">-</div>
+          <div class="budget-row">
+            <span>Tokens usados</span>
+            <span id="token-count" class="mono-sm">0</span>
+          </div>
+          <div class="progress-track">
+            <div id="token-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </section>
+
+        <section id="pending-docket" class="rail-card docket-hidden" aria-label="Pendientes de confirmación">
+          <div class="rail-label docket-label">Confirmación humana (CA3)</div>
+          <p class="docket-text">
+            Campos con confianza &lt; 0.8 esperan aprobación explícita antes de escribir en el maestro:
+          </p>
+          <ul id="pending-list" class="pending-list"></ul>
+        </section>
+
+        <section class="rail-actions">
+          <button id="btn-demo-prompt" type="button" class="btn-secondary">
+            Cargar prompt de demo
+          </button>
+          <button id="btn-new-session" type="button" class="btn-ghost">
+            Nueva sesión
+          </button>
+          <button id="btn-reset-out" type="button" class="btn-danger-ghost">
+            Reiniciar buzón y maestro
+          </button>
+        </section>
+      </aside>
+
+      <main class="ledger">
+        <header class="ledger-header">
+          <div>
+            <h2>Mesa de Recepción y Validación Contractual</h2>
+            <p>
+              Extrae contratos del buzón, valida contra el maestro CSV, solicita confirmación en campos dudosos y genera alertas de riesgo.
+            </p>
+          </div>
+          <div class="header-pill" id="confirmation-pill" hidden>
+            Esperando confirmación humana
+          </div>
+        </header>
+
+        <section id="chat-log" class="chat-log" aria-live="polite">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-badge">Listo para operar</div>
+            <h3>Procesa el buzón único sin salir del chat</h3>
+            <p>
+              Usa el botón <strong>Cargar prompt de demo</strong> o escribe una instrucción para revisar los correos pendientes en <code>fixtures/reto-02/buzon/</code>.
+            </p>
+          </div>
+        </section>
+
+        <footer class="composer-wrap">
+          <form id="chat-form" class="composer">
+            <textarea
+              id="chat-input"
+              rows="2"
+              placeholder="Ej.: Procesa el buzón de contratos con fecha de hoy 2026-09-03..."
+              aria-label="Mensaje para el agente"
+            ></textarea>
+            <button id="btn-send" type="submit" class="btn-primary">Enviar</button>
+          </form>
+          <div class="composer-hint">
+            <span>Enter para enviar · Shift+Enter para salto de línea</span>
+            <span id="thinking-indicator" class="thinking-badge" hidden>
+              <span class="pulse"></span> Analizando contratos y ejecutando herramientas...
+            </span>
+          </div>
+        </footer>
+      </main>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
