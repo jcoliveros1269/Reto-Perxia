@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
+import { zodArgsToJsonSchema } from "./src/llm/adapter.ts";
 import {
   leer_buzon,
   extraer,
   validar,
   registrar,
   alertas,
+  leer_pdf,
+  ContratoInputSchema,
   type ContratoExtraido,
   type ToolContext,
   type ToolResult,
@@ -164,9 +168,60 @@ async function main(): Promise<void> {
     `Ruta: ${alertData.ruta} | vencen<=60d=${alertData.vencen.length} | polizas_pendientes=${alertData.polizas_pendientes.length} | desde_corte=${alertData.registrados_desde_corte.length}`,
   );
 
-  // Prueba HU-6: entrada inválida devuelve { ok: false, error } sin lanzar excepción
+  // Prueba HU-6 + seguridad: entrada inválida / traversal devuelve { ok: false, error } sin rutas absolutas
   const badAlertRes = parseResult<AlertasData>(await alertas.execute({ hoy: "2026-02-30" }, ctx));
   assert.equal(badAlertRes.ok, false, "Fecha inválida debe retornar ok=false sin lanzar");
+
+  const traversalRes = parseResult<unknown>(
+    await extraer.execute({ mensaje_id: "../../package.json" }, ctx),
+  );
+  assert.equal(traversalRes.ok, false, "Traversal en mensaje_id debe retornar ok=false");
+  assert.equal(
+    /[A-Za-z]:\\|\/(?:Users|home)\//.test(traversalRes.error ?? ""),
+    false,
+    "Error no debe filtrar rutas absolutas del sistema operativo",
+  );
+
+  const missingMsgRes = parseResult<unknown>(await extraer.execute({ mensaje_id: "msg-999" }, ctx));
+  assert.equal(missingMsgRes.ok, false);
+  assert.equal(/[A-Za-z]:\\|\/(?:Users|home)\//.test(missingMsgRes.error ?? ""), false);
+
+  const badPdfRes = parseResult<unknown>(await leer_pdf.execute({ ruta: "../secret.pdf" }, ctx));
+  assert.equal(badPdfRes.ok, false, "Traversal en leer_pdf debe retornar ok=false");
+
+  // Prueba P1: extractor nativo PDF (FlateDecode stream) sin dependencias externas
+  const pdfStream = zlib.deflateSync(Buffer.from("BT /F1 12 Tf 72 720 Td (CONTRATO CT-2026-999) Tj ET", "latin1"));
+  const minimalPdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n1 0 obj << /Length " + pdfStream.length + " /Filter /FlateDecode >>\nstream\n", "latin1"),
+    pdfStream,
+    Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1"),
+  ]);
+  const samplePdfRel = path.join("out", "sample-native.pdf");
+  await fs.writeFile(path.join(rootDir, samplePdfRel), minimalPdf);
+  const pdfOkRes = parseResult<{ texto: string }>(await leer_pdf.execute({ ruta: samplePdfRel }, ctx));
+  await fs.rm(path.join(rootDir, samplePdfRel), { force: true });
+  assert.equal(pdfOkRes.ok, true, "leer_pdf debe extraer texto de stream FlateDecode nativo");
+  assert.match(pdfOkRes.data!.texto, /CONTRATO CT-2026-999/);
+
+  // Verificar esquemas Zod v4 -> Gemini (100% .describe() y llamadas parciales aceptadas)
+  assert.equal(
+    ContratoInputSchema.safeParse({ valor: 0, fecha_fin: "2027-08-31" }).success,
+    true,
+    "ContratoInputSchema debe aceptar llamadas parciales de Gemini",
+  );
+  const valSchema = zodArgsToJsonSchema(validar.args);
+  const contratoProps = valSchema.properties.contrato?.properties ?? {};
+  for (const [k, prop] of Object.entries(contratoProps)) {
+    assert.ok(prop.description, `Falta .describe() en contrato.${k}`);
+  }
+  const confProps = contratoProps.confianza?.properties ?? {};
+  for (const [k, prop] of Object.entries(confProps)) {
+    assert.ok(prop.description, `Falta .describe() en contrato.confianza.${k}`);
+  }
+
+  // Verificar que out/log.jsonl registró incluso los errores tempranos (RN7)
+  const logRaw = await fs.readFile(path.join(rootDir, "out", "log.jsonl"), "utf-8");
+  assert.equal(logRaw.includes("contratos_leer_pdf"), true, "out/log.jsonl debe registrar llamadas a leer_pdf");
 
   // Verificar que los archivos de ejemplo en modulo/ no divergen del runtime
   const [appPrompt, modPrompt, appKnowledge, modSkill] = await Promise.all([

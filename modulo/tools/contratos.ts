@@ -1,6 +1,7 @@
 import { z } from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 
 export type PaisCodigo = "CO" | "EC" | "PE" | "PA" | "HN";
 export type MonedaCodigo = "COP" | "USD" | "PEN" | "PAB" | "HNL";
@@ -180,6 +181,21 @@ function errJson(error: string): string {
   return JSON.stringify({ ok: false, error });
 }
 
+function isSafeMessageId(mensajeId: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,64}$/.test(mensajeId);
+}
+
+function sanitizeError(err: unknown, directory: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "Error inesperado");
+  const baseWin = path.resolve(directory);
+  const basePosix = baseWin.replace(/\\/g, "/");
+  return raw
+    .replaceAll(baseWin, ".")
+    .replaceAll(basePosix, ".")
+    .replace(/[A-Za-z]:\\[^\s'"]+/g, "[ruta-local]")
+    .replace(/\/(?:Users|home|var|etc|tmp)\/[^\s'"]+/g, "[ruta-local]");
+}
+
 function resolveInside(rootDir: string, relativePath: string): string | null {
   if (!relativePath || path.isAbsolute(relativePath)) {
     return null;
@@ -248,7 +264,7 @@ function clientSlug(cliente: string): string {
 }
 
 function normalizeCorporateName(raw: string): string {
-  const lowercaseWords = new Set(["de", "del", "la", "las", "los", "y", "e", "en"]);
+  const lowercaseWords = new Set(["de", "del", "la", "y", "e", "en"]);
   const uppercaseTokens = new Set(["s.a.s.", "s.a.c.", "s.a.", "s.r.l.", "r.l.", "it", "ti"]);
   return raw
     .trim()
@@ -445,10 +461,125 @@ async function readComerciales(directory: string): Promise<ComercialFixture[]> {
   return JSON.parse(raw) as ComercialFixture[];
 }
 
+function decodePdfLiteralString(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === undefined) break;
+    i++;
+    if (next === "n") out += "\n";
+    else if (next === "r") out += "\r";
+    else if (next === "t") out += "\t";
+    else if (next === "b") out += "\b";
+    else if (next === "f") out += "\f";
+    else if (next === "(" || next === ")" || next === "\\") out += next;
+    else if (/[0-7]/.test(next)) {
+      const oct = raw.slice(i, i + 3).match(/^[0-7]{1,3}/)?.[0] ?? next;
+      i += oct.length - 1;
+      out += String.fromCharCode(parseInt(oct, 8));
+    } else if (next === "\r" && raw[i + 1] === "\n") {
+      i++;
+    } else if (next !== "\n" && next !== "\r") {
+      out += next;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, "");
+  const padded = clean.length % 2 === 1 ? clean + "0" : clean;
+  const bytes: number[] = [];
+  for (let i = 0; i < padded.length; i += 2) {
+    const byteVal = parseInt(padded.slice(i, i + 2), 16);
+    if (!Number.isNaN(byteVal)) bytes.push(byteVal);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let utf16 = "";
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      utf16 += String.fromCharCode((bytes[i]! << 8) | bytes[i + 1]!);
+    }
+    return utf16;
+  }
+  return Buffer.from(bytes).toString("latin1");
+}
+
+function extractTextOperators(contentStream: string): string {
+  const chunks: string[] = [];
+  const btBlocks = contentStream.match(/BT[\s\S]*?ET/g) ?? [contentStream];
+  for (const block of btBlocks) {
+    // Match PDF literal strings (...) respecting escaped parentheses and hex strings <...>
+    let i = 0;
+    while (i < block.length) {
+      const ch = block[i]!;
+      if (ch === "(") {
+        let depth = 1;
+        let j = i + 1;
+        let literal = "";
+        while (j < block.length && depth > 0) {
+          const cur = block[j]!;
+          if (cur === "\\") {
+            literal += cur + (block[j + 1] ?? "");
+            j += 2;
+            continue;
+          }
+          if (cur === "(") depth++;
+          else if (cur === ")") {
+            depth--;
+            if (depth === 0) break;
+          }
+          literal += cur;
+          j++;
+        }
+        const decoded = decodePdfLiteralString(literal);
+        if (decoded.trim()) chunks.push(decoded);
+        i = j + 1;
+      } else if (ch === "<" && block[i + 1] !== "<") {
+        const end = block.indexOf(">", i + 1);
+        if (end > i) {
+          const decoded = decodePdfHexString(block.slice(i + 1, end));
+          if (decoded.trim()) chunks.push(decoded);
+          i = end + 1;
+        } else {
+          i++;
+        }
+      } else {
+        i++;
+      }
+    }
+  }
+  return chunks.join(" ").replace(/\s+/g, " ").trim();
+}
+
 async function readPdfBufferText(buffer: Buffer): Promise<string> {
-  const { extractText } = await import("unpdf");
-  const result = await extractText(new Uint8Array(buffer), { mergePages: true });
-  return typeof result.text === "string" ? result.text : "";
+  const rawLatin1 = buffer.toString("latin1");
+  const texts: string[] = [];
+  const streamRegex = /<<([\s\S]*?)>>\s*stream\r?\n([\s\S]*?)endstream/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = streamRegex.exec(rawLatin1)) !== null) {
+    const dict = match[1] ?? "";
+    const streamBody = match[2] ?? "";
+    const streamBytes = Buffer.from(streamBody.replace(/\r?\n$/, ""), "latin1");
+    let decodedStream = streamBody;
+
+    if (/\/FlateDecode\b/.test(dict)) {
+      try {
+        decodedStream = zlib.inflateSync(streamBytes).toString("latin1");
+      } catch {
+        continue;
+      }
+    }
+    const extracted = extractTextOperators(decodedStream);
+    if (extracted) texts.push(extracted);
+  }
+
+  return texts.join("\n").trim();
 }
 
 async function readAttachmentText(filePath: string): Promise<string> {
@@ -878,34 +1009,34 @@ function jaccardSimilarity(a: string, b: string): number {
 
 const ContratoConfianzaSchema = z
   .object({
-    id_contrato: z.number().min(0).max(1).optional(),
-    cliente: z.number().min(0).max(1).optional(),
-    nit_cliente: z.number().min(0).max(1).optional(),
-    pais: z.number().min(0).max(1).optional(),
-    objeto: z.number().min(0).max(1).optional(),
-    valor: z.number().min(0).max(1).optional(),
-    moneda: z.number().min(0).max(1).optional(),
-    fecha_inicio: z.number().min(0).max(1).optional(),
-    fecha_fin: z.number().min(0).max(1).optional(),
-    requiere_poliza: z.number().min(0).max(1).optional(),
-    tipo_poliza: z.number().min(0).max(1).optional(),
+    id_contrato: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para id_contrato"),
+    cliente: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para cliente"),
+    nit_cliente: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para nit_cliente"),
+    pais: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para pais"),
+    objeto: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para objeto"),
+    valor: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para valor"),
+    moneda: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para moneda"),
+    fecha_inicio: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para fecha_inicio"),
+    fecha_fin: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para fecha_fin"),
+    requiere_poliza: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para requiere_poliza"),
+    tipo_poliza: z.number().min(0).max(1).optional().describe("Confianza en [0, 1] para tipo_poliza"),
   })
   .optional()
   .describe("Mapa de confianza [0, 1] por campo devuelto por contratos_extraer");
 
 export const ContratoInputSchema = z
   .object({
-    id_contrato: z.string().nullable().describe("Identificador del contrato o null si no figura"),
-    cliente: z.string().nullable().describe("Razón social de la contraparte"),
-    nit_cliente: z.string().nullable().describe("NIT/RUC/RTN sin dígito de verificación ni puntos"),
-    pais: z.string().nullable().describe("Código de país ISO2: CO, EC, PE, PA o HN"),
-    objeto: z.string().nullable().describe("Objeto resumido del contrato (máx. 200 caracteres)"),
-    valor: z.number().nullable().describe("Valor numérico sin separadores; 0 si es por demanda"),
+    id_contrato: z.string().nullish().describe("Identificador del contrato o null si no figura"),
+    cliente: z.string().nullish().describe("Razón social de la contraparte"),
+    nit_cliente: z.string().nullish().describe("NIT/RUC/RTN sin dígito de verificación ni puntos"),
+    pais: z.string().nullish().describe("Código de país ISO2: CO, EC, PE, PA o HN"),
+    objeto: z.string().nullish().describe("Objeto resumido del contrato (máx. 200 caracteres)"),
+    valor: z.number().nullish().describe("Valor numérico sin separadores; 0 si es por demanda"),
     valor_indeterminado: z.boolean().optional().describe("True si el valor es indeterminado / por demanda"),
-    moneda: z.string().nullable().describe("Código de moneda: COP, USD, PEN, PAB o HNL"),
-    fecha_inicio: z.string().nullable().describe("Fecha inicio YYYY-MM-DD"),
-    fecha_fin: z.string().nullable().describe("Fecha fin YYYY-MM-DD"),
-    requiere_poliza: z.boolean().nullable().describe("True si exige constitución de póliza"),
+    moneda: z.string().nullish().describe("Código de moneda: COP, USD, PEN, PAB o HNL"),
+    fecha_inicio: z.string().nullish().describe("Fecha inicio YYYY-MM-DD"),
+    fecha_fin: z.string().nullish().describe("Fecha fin YYYY-MM-DD"),
+    requiere_poliza: z.boolean().nullish().describe("True si exige constitución de póliza"),
     tipo_poliza: z.string().optional().describe("Lista de pólizas separadas por ';'"),
     estado_poliza: z.string().optional().describe("vigente | pendiente | vencida | no_aplica"),
     comercial: z.string().optional().describe("Nombre resuelto del comercial o remitente"),
@@ -913,7 +1044,7 @@ export const ContratoInputSchema = z
     comercial_registrado: z.boolean().optional().describe("True si el remitente existe en comerciales.json"),
     es_otrosi: z.boolean().optional().describe("True si el documento es un otrosí modificatorio"),
     es_cotizacion: z.boolean().optional().describe("True si el documento es una cotización"),
-    archivo_adjunto: z.string().nullable().optional().describe("Nombre del archivo adjunto principal"),
+    archivo_adjunto: z.string().nullish().describe("Nombre del archivo adjunto principal"),
     confianza: ContratoConfianzaSchema,
   })
   .describe("Datos estructurados del contrato extraídos del mensaje");
@@ -934,11 +1065,23 @@ async function loadMessageFromFixture(
   directory: string,
   mensajeId: string,
 ): Promise<{ correo: CorreoFixture; adjuntoPath: string | null; adjuntoName: string | null; text: string }> {
-  const safeDir = resolveInside(directory, path.join("fixtures", "reto-02", "buzon", mensajeId));
-  if (!safeDir) {
-    throw new Error(`mensaje_id inválido: ${mensajeId}`);
+  if (!isSafeMessageId(mensajeId)) {
+    throw new Error(`Identificador de mensaje inválido: "${mensajeId}"`);
   }
-  const correoRaw = await fs.readFile(path.join(safeDir, "correo.json"), "utf-8");
+  const buzonRoot = path.join(directory, "fixtures", "reto-02", "buzon");
+  const safeDir = resolveInside(buzonRoot, mensajeId);
+  if (!safeDir) {
+    throw new Error(`Identificador de mensaje inválido: "${mensajeId}"`);
+  }
+  let correoRaw: string;
+  try {
+    correoRaw = await fs.readFile(path.join(safeDir, "correo.json"), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`No existe el mensaje "${mensajeId}" en el buzón.`);
+    }
+    throw new Error(sanitizeError(err, directory));
+  }
   const correo = JSON.parse(correoRaw) as CorreoFixture;
   const firstAdjunto = correo.adjuntos[0] ?? null;
   if (!firstAdjunto) {
@@ -952,6 +1095,16 @@ async function loadMessageFromFixture(
   return { correo, adjuntoPath, adjuntoName: firstAdjunto, text };
 }
 
+function stripUndefinedEntries<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      (out as Record<string, unknown>)[k] = v;
+    }
+  }
+  return out;
+}
+
 async function evaluateValidation(
   directory: string,
   mensajeId: string,
@@ -961,8 +1114,7 @@ async function evaluateValidation(
   try {
     msgData = await loadMessageFromFixture(directory, mensajeId);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Mensaje no encontrado";
-    return { ok: false, error: `No se pudo leer el mensaje ${mensajeId}: ${msg}` };
+    return { ok: false, error: sanitizeError(err, directory) };
   }
 
   const comerciales = await readComerciales(directory);
@@ -974,27 +1126,29 @@ async function evaluateValidation(
   );
   const masterRows = await readMasterRows(directory);
 
-  // Merge missing fields on input with disk extraction metadata
+  // Merge non-undefined fields on input with disk extraction baseline (handles partial Gemini calls)
+  const cleanInput = stripUndefinedEntries(input);
+  const cleanInputConf = input.confianza ? stripUndefinedEntries(input.confianza) : {};
   const merged: ContratoInput = {
     ...diskExtracted,
-    ...input,
+    ...cleanInput,
     confianza: {
       ...diskExtracted.confianza,
-      ...(input.confianza ?? {}),
+      ...cleanInputConf,
     },
   };
 
   // Validate formats (HU-6)
-  if (merged.moneda !== null && !VALID_MONEDAS.includes(merged.moneda as MonedaCodigo)) {
+  if (merged.moneda != null && !VALID_MONEDAS.includes(merged.moneda as MonedaCodigo)) {
     return { ok: false, error: `Moneda desconocida: "${merged.moneda}". Permitidas: ${VALID_MONEDAS.join(", ")}.` };
   }
-  if (merged.pais !== null && !VALID_PAISES.includes(merged.pais as PaisCodigo)) {
+  if (merged.pais != null && !VALID_PAISES.includes(merged.pais as PaisCodigo)) {
     return { ok: false, error: `País inválido: "${merged.pais}". Permitidos: ${VALID_PAISES.join(", ")}.` };
   }
-  if (merged.fecha_inicio !== null && !parseIsoDateStrict(merged.fecha_inicio)) {
+  if (merged.fecha_inicio != null && !parseIsoDateStrict(merged.fecha_inicio)) {
     return { ok: false, error: `fecha_inicio inválida: "${merged.fecha_inicio}". Formato requerido YYYY-MM-DD.` };
   }
-  if (merged.fecha_fin !== null && !parseIsoDateStrict(merged.fecha_fin)) {
+  if (merged.fecha_fin != null && !parseIsoDateStrict(merged.fecha_fin)) {
     return { ok: false, error: `fecha_fin inválida: "${merged.fecha_fin}". Formato requerido YYYY-MM-DD.` };
   }
 
@@ -1160,7 +1314,9 @@ export const leer_buzon = {
     try {
       const buzonDir = resolveInside(ctx.directory, path.join("fixtures", "reto-02", "buzon"));
       if (!buzonDir) {
-        return errJson("Directorio de buzón inválido.");
+        const msg = "Directorio de buzón inválido.";
+        await appendLog(ctx.directory, ctx.sessionId, "contratos_leer_buzon", null, false, msg);
+        return errJson(msg);
       }
 
       const procesados = await readProcesados(ctx.directory);
@@ -1277,7 +1433,7 @@ export const extraer = {
       );
       return okJson(extracted);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Error extrayendo datos del mensaje";
+      const msg = sanitizeError(err, ctx.directory);
       await appendLog(
         ctx.directory,
         ctx.sessionId,
@@ -1424,13 +1580,13 @@ export const registrar = {
       }
 
       const c = outcome.contrato_normalizado;
-      if (!c.cliente || !c.nit_cliente || !c.pais || !c.objeto || c.valor === null || !c.moneda || !c.fecha_inicio || !c.fecha_fin) {
+      if (!c.cliente || !c.nit_cliente || !c.pais || !c.objeto || c.valor == null || !c.moneda || !c.fecha_inicio || !c.fecha_fin) {
         const missing = [
           !c.cliente && "cliente",
           !c.nit_cliente && "nit_cliente",
           !c.pais && "pais",
           !c.objeto && "objeto",
-          c.valor === null && "valor",
+          c.valor == null && "valor",
           !c.moneda && "moneda",
           !c.fecha_inicio && "fecha_inicio",
           !c.fecha_fin && "fecha_fin",
@@ -1441,7 +1597,9 @@ export const registrar = {
       }
 
       if (args.fecha_registro && !parseIsoDateStrict(args.fecha_registro)) {
-        return errJson(`fecha_registro inválida: "${args.fecha_registro}"`);
+        const msg = `fecha_registro inválida: "${args.fecha_registro}"`;
+        await appendLog(ctx.directory, ctx.sessionId, "contratos_registrar", args.mensaje_id, false, msg);
+        return errJson(msg);
       }
 
       const rows = await readMasterRows(ctx.directory);
@@ -1629,7 +1787,7 @@ export const alertas = {
         }));
 
       const registradosDesdeCorte = rows
-        .filter((r) => r.fecha_registro >= corte)
+        .filter((r) => r.fecha_registro > corte)
         .map((r) => ({
           id_contrato: r.id_contrato,
           cliente: r.cliente,
@@ -1730,11 +1888,15 @@ export const leer_pdf = {
     try {
       const target = resolveInside(ctx.directory, args.ruta);
       if (!target) {
-        return errJson(`Ruta inválida o fuera del proyecto: ${args.ruta}`);
+        const msg = `Ruta inválida o fuera del proyecto: ${args.ruta}`;
+        await appendLog(ctx.directory, ctx.sessionId, "contratos_leer_pdf", null, false, msg);
+        return errJson(msg);
       }
       const texto = await readAttachmentText(target);
       if (!texto.trim()) {
-        return errJson(`El archivo "${args.ruta}" no contiene texto extraíble (posible PDF escaneado).`);
+        const msg = `El archivo "${args.ruta}" no contiene texto extraíble (posible PDF escaneado).`;
+        await appendLog(ctx.directory, ctx.sessionId, "contratos_leer_pdf", null, false, msg);
+        return errJson(msg);
       }
       await appendLog(
         ctx.directory,
@@ -1746,7 +1908,10 @@ export const leer_pdf = {
       );
       return okJson({ texto });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Error leyendo PDF";
+      const msg =
+        (err as NodeJS.ErrnoException).code === "ENOENT"
+          ? `No existe el archivo "${args.ruta}".`
+          : sanitizeError(err, ctx.directory);
       await appendLog(ctx.directory, ctx.sessionId, "contratos_leer_pdf", null, false, msg);
       return errJson(msg);
     }

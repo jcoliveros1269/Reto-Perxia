@@ -66,105 +66,105 @@ export interface LLMAdapter {
   ): Promise<LLMResponse>;
 }
 
-function unwrapZodType(schema: z.ZodTypeAny): {
-  inner: z.ZodTypeAny;
-  optional: boolean;
-  nullable: boolean;
+interface RawJsonSchemaNode {
+  type?: string | string[];
   description?: string;
-} {
-  let current: z.ZodTypeAny = schema;
-  let optional = false;
-  let nullable = false;
-  let description = current.description;
-
-  while (true) {
-    if (current instanceof z.ZodOptional) {
-      optional = true;
-      current = current.unwrap();
-      description = description ?? current.description;
-      continue;
-    }
-    if (current instanceof z.ZodDefault) {
-      optional = true;
-      current = current._def.innerType;
-      description = description ?? current.description;
-      continue;
-    }
-    if (current instanceof z.ZodNullable) {
-      nullable = true;
-      current = current.unwrap();
-      description = description ?? current.description;
-      continue;
-    }
-    break;
-  }
-
-  return { inner: current, optional, nullable, description };
+  enum?: unknown[];
+  items?: RawJsonSchemaNode;
+  properties?: Record<string, RawJsonSchemaNode>;
+  required?: string[];
+  anyOf?: RawJsonSchemaNode[];
 }
 
-function zodNodeToJsonProperty(schema: z.ZodTypeAny): {
-  prop: JsonSchemaProperty;
-  optional: boolean;
-} {
-  const { inner, optional, nullable, description } = unwrapZodType(schema);
-  const meta = {
-    ...(description ? { description } : {}),
+function mapPrimitiveType(rawType: string | undefined): JsonSchemaProperty["type"] {
+  switch (rawType) {
+    case "number":
+      return "NUMBER";
+    case "integer":
+      return "INTEGER";
+    case "boolean":
+      return "BOOLEAN";
+    case "array":
+      return "ARRAY";
+    case "object":
+      return "OBJECT";
+    default:
+      return "STRING";
+  }
+}
+
+function convertRawNode(node: RawJsonSchemaNode): JsonSchemaProperty {
+  let effective = node;
+  let nullable = false;
+
+  if (Array.isArray(node.anyOf)) {
+    const nonNull = node.anyOf.find((branch) => branch.type !== "null");
+    if (node.anyOf.some((branch) => branch.type === "null")) {
+      nullable = true;
+    }
+    if (nonNull) {
+      effective = {
+        ...nonNull,
+        description: node.description ?? nonNull.description,
+      };
+    }
+  }
+
+  let primaryType: string | undefined;
+  if (Array.isArray(effective.type)) {
+    nullable = nullable || effective.type.includes("null");
+    primaryType = effective.type.find((t) => t !== "null");
+  } else {
+    primaryType = effective.type;
+  }
+
+  const mappedType = mapPrimitiveType(primaryType);
+  const result: JsonSchemaProperty = {
+    type: mappedType,
+    ...(effective.description ? { description: effective.description } : {}),
     ...(nullable ? { nullable: true } : {}),
   };
 
-  if (inner instanceof z.ZodString) {
-    return { prop: { type: "STRING", ...meta }, optional };
-  }
-  if (inner instanceof z.ZodNumber) {
-    return { prop: { type: "NUMBER", ...meta }, optional };
-  }
-  if (inner instanceof z.ZodBoolean) {
-    return { prop: { type: "BOOLEAN", ...meta }, optional };
-  }
-  if (inner instanceof z.ZodEnum) {
-    return {
-      prop: { type: "STRING", enum: [...(inner.options as string[])], ...meta },
-      optional,
-    };
-  }
-  if (inner instanceof z.ZodArray) {
-    const itemConv = zodNodeToJsonProperty(inner.element);
-    return { prop: { type: "ARRAY", items: itemConv.prop, ...meta }, optional };
-  }
-  if (inner instanceof z.ZodObject) {
-    const shape = inner.shape as Record<string, z.ZodTypeAny>;
-    const objSchema = zodArgsToJsonSchema(shape);
-    return {
-      prop: {
-        type: "OBJECT",
-        properties: objSchema.properties,
-        ...(objSchema.required && objSchema.required.length > 0
-          ? { required: objSchema.required }
-          : {}),
-        ...meta,
-      },
-      optional,
-    };
+  if (Array.isArray(effective.enum)) {
+    result.enum = effective.enum.map((v) => String(v));
   }
 
-  return { prop: { type: "STRING", ...meta }, optional };
+  if (mappedType === "ARRAY" && effective.items) {
+    result.items = convertRawNode(effective.items);
+  }
+
+  if (mappedType === "OBJECT") {
+    const subProps: Record<string, JsonSchemaProperty> = {};
+    for (const [k, v] of Object.entries(effective.properties ?? {})) {
+      subProps[k] = convertRawNode(v);
+    }
+    result.properties = subProps;
+    if (Array.isArray(effective.required) && effective.required.length > 0) {
+      result.required = [...effective.required];
+    }
+  }
+
+  return result;
 }
 
-export function zodArgsToJsonSchema(shape: Record<string, z.ZodTypeAny>): JsonSchemaObject {
-  const properties: Record<string, JsonSchemaProperty> = {};
-  const required: string[] = [];
+export function zodArgsToJsonSchema(shape: Record<string, z.ZodType>): JsonSchemaObject {
+  const keys = Object.keys(shape);
+  if (keys.length === 0) {
+    return { type: "OBJECT", properties: {} };
+  }
 
-  for (const [key, fieldSchema] of Object.entries(shape)) {
-    const converted = zodNodeToJsonProperty(fieldSchema);
-    properties[key] = converted.prop;
-    if (!converted.optional) {
-      required.push(key);
-    }
+  const rawSchema = z.toJSONSchema(z.object(shape)) as RawJsonSchemaNode;
+  const properties: Record<string, JsonSchemaProperty> = {};
+
+  for (const [key, propNode] of Object.entries(rawSchema.properties ?? {})) {
+    properties[key] = convertRawNode(propNode);
   }
 
   return {
     type: "OBJECT",
     properties,
-    ...(required.length > 0 ? { required } : {}),
+    ...(Array.isArray(rawSchema.required) && rawSchema.required.length > 0
+      ? { required: [...rawSchema.required] }
+      : {}),
   };
 }

@@ -57,7 +57,7 @@ El registro maestro de contratos vigentes de Periferia lleva congelado desde el 
 ---
 
 ## 5. Estrategia de extracción y cálculo de confianza
-- **Dónde NO entra el modelo**: en la extracción primaria ni en la escritura final. `contratos_extraer` es 100 % determinista sobre el texto del adjunto (`contrato.txt`, `otrosi.txt` o PDF nativo mediante `unpdf`). El modelo nunca escribe en el CSV ni inventa montos o fechas.
+- **Dónde NO entra el modelo**: en la extracción primaria ni en la escritura final. `contratos_extraer` es 100 % determinista sobre el texto del adjunto (`contrato.txt`, `otrosi.txt` o PDF nativo mediante extractor nativo de streams PDF con `node:zlib`). El modelo nunca escribe en el CSV ni inventa montos o fechas.
 - **Cómo se extraen los campos**:
   - **Partes y NIT/RUC/RTN**: se aísla la sección anterior a `PERIFERIA IT GROUP`, se normaliza razón social preservando siglas (`S.A.S.`, `S.A.`, `S.A.C.`) y se eliminan puntos y dígito de verificación (`890.900.111-4` → `890900111`).
   - **Valor y moneda**: búsqueda acotada a la cláusula `VALOR` para evitar confundir el porcentaje de la cláusula `GARANTÍAS` con el valor del contrato. Si indica *"no tiene un valor determinado"* / *"por demanda"*, se asigna `valor: 0` y `valor_indeterminado: true`.
@@ -116,7 +116,7 @@ El registro maestro de contratos vigentes de Periferia lleva congelado desde el 
 | Historia | Estado | Qué hace hoy | Qué falta para producción |
 |---|---|---|---|
 | **HU-1 · Leer el buzón** | Hecho | Lista mensajes pendientes contra `out/procesados.json` y detecta adjuntos sin contrato. | Conector IMAP / Microsoft Graph real para Exchange. |
-| **HU-2 · Extraer datos** | Hecho | Extracción determinista de esquema completo + confianza `[0, 1]` + soporte PDF nativo (`unpdf`). | Pipeline OCR (Document AI / Textract) para PDFs escaneados. |
+| **HU-2 · Extraer datos** | Hecho | Extracción determinista de esquema completo + confianza `[0, 1]` + soporte PDF nativo (`node:zlib`). | Pipeline OCR (Document AI / Textract) para PDFs escaneados. |
 | **HU-3 · Validar y clasificar** | Hecho | Clasifica `nuevo`, `actualizacion`, `duplicado`, `rechazado`; detecta `confianza < 0.8` y resuelve `comerciales.json`. | Tabla configurable de alias de razones sociales y multisesión con bloqueo optimista. |
 | **HU-4 · Registrar y archivar** | Hecho | Escribe copia CSV en `out/sharepoint/`, archiva por año/cliente, escribe `historial.jsonl` y `procesados.json`. | Conector Microsoft Graph para biblioteca SharePoint real y Excel Online / PostgreSQL transaccional. |
 | **HU-5 · Alertar** | Hecho | Genera `out/alertas.md` con las 3 secciones requeridas y fecha `hoy` determinista. | Envío programado (cron diario) por correo / Teams a Gerencia y Analista. |

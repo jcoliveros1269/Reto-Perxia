@@ -15,7 +15,7 @@ import type { ToolContext } from "./tools/contratos.ts";
 interface RegisteredTool {
   name: string;
   description: string;
-  argsSchema: z.ZodObject<Record<string, z.ZodTypeAny>>;
+  argsSchema: z.ZodObject<Record<string, z.ZodType>>;
   declaration: LLMToolDeclaration;
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<string>;
 }
@@ -83,7 +83,7 @@ function buildToolRegistry(): Map<string, RegisteredTool> {
     ) {
       const toolDef = value as {
         description: string;
-        args: Record<string, z.ZodTypeAny>;
+        args: Record<string, z.ZodType>;
         execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<string>;
       };
       const fullName = `contratos_${exportName}`;
@@ -108,12 +108,29 @@ const TOOL_DECLARATIONS: LLMToolDeclaration[] = Array.from(TOOL_REGISTRY.values(
   (t) => t.declaration,
 );
 
+function stripYamlFrontmatter(markdown: string): string {
+  return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/, "");
+}
+
+async function readSharedMarkdown(primaryRel: string, fallbackRel: string): Promise<string> {
+  try {
+    const raw = await fs.readFile(path.join(ROOT_DIR, primaryRel), "utf-8");
+    return stripYamlFrontmatter(raw).trim();
+  } catch {
+    const raw = await fs.readFile(path.join(ROOT_DIR, fallbackRel), "utf-8");
+    return stripYamlFrontmatter(raw).trim();
+  }
+}
+
 async function loadSystemPrompt(): Promise<string> {
   const [promptMd, knowledgeMd] = await Promise.all([
-    fs.readFile(path.join(ROOT_DIR, "agent", "prompt.md"), "utf-8"),
-    fs.readFile(path.join(ROOT_DIR, "src", "knowledge", "registro-contratos.md"), "utf-8"),
+    readSharedMarkdown(path.join("modulo", "agent.md"), path.join("agent", "prompt.md")),
+    readSharedMarkdown(
+      path.join("modulo", "skill", "registro-contratos", "SKILL.md"),
+      path.join("src", "knowledge", "registro-contratos.md"),
+    ),
   ]);
-  return `${promptMd.trim()}\n\n---\n\n${knowledgeMd.trim()}`;
+  return `${promptMd}\n\n---\n\n${knowledgeMd}`;
 }
 
 function sanitizeSessionId(raw: string): string {
