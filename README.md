@@ -100,4 +100,4 @@ La aplicación funciona como un servicio Node único sin base de datos externa (
 - **Variables de entorno en la nube**: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite` (y `PORT` provisto automáticamente por la plataforma).
 - **Alternativa rápida con túnel durante la defensa**: levantar `npm run dev` en local y exponer `http://localhost:3000` mediante `cloudflared tunnel --url http://localhost:3000`.
 
-**Link de prueba:** _Pendiente de configurar tras el despliegue en tu cuenta (agregar URL pública aquí antes de entregar)._
+**Link de prueba (en vivo):** https://reto-perxia-z6hx.onrender.com/ (público, sin clave de acceso; nota: en instancia Free de Render la primera solicitud tras inactividad puede tardar unos segundos en despertar).
