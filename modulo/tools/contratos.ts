@@ -1202,11 +1202,11 @@ async function evaluateValidation(
 
   // If update/otrosí matches existing row, inherit unmodified fields so unchanged nulls don't trigger false review
   if (existingRow && (merged.es_otrosi || diskExtracted.es_otrosi)) {
-    if (!merged.objeto) {
+    if (!merged.objeto || diskExtracted.objeto === null) {
       merged.objeto = existingRow.objeto;
       merged.confianza = { ...merged.confianza, objeto: 0.95 };
     }
-    if (!merged.fecha_inicio) {
+    if (!merged.fecha_inicio || diskExtracted.fecha_inicio === null) {
       merged.fecha_inicio = existingRow.fecha_inicio;
       merged.confianza = { ...merged.confianza, fecha_inicio: 0.95 };
     }
