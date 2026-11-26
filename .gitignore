@@ -1,0 +1,9 @@
+node_modules/
+out/
+.env
+.env.*
+!.env.example
+reto-02 1/
+PRD-02-agente-registro-contratos 2.md
+.DS_Store
+Thumbs.db
