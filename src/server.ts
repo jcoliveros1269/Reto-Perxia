@@ -512,7 +512,7 @@ if (isEntrypoint) {
   server.listen(PORT, "0.0.0.0", () => {
     console.log(
       `Servidor Registro de Contratos escuchando en http://localhost:${PORT} (modelo: ${
-        process.env.GEMINI_MODEL ?? "gemini-2.5-flash"
+        process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite"
       })`,
     );
   });

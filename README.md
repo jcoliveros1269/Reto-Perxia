@@ -30,7 +30,7 @@ La aplicación queda disponible en `http://localhost:3000`.
 | Variable | Requerida | Default | Descripción |
 |---|---|---|---|
 | `GEMINI_API_KEY` | Sí (para el chat) | — | Clave de Google AI Studio. Solo se lee en el backend; nunca se expone en el front, logs ni `/api/health`. |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Modelo Gemini a utilizar vía `v1beta`. |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Modelo Gemini a utilizar vía `v1beta` (alternativa: `gemini-3.8-flash`). |
 | `PORT` | No | `3000` | Puerto HTTP del servidor y del frontend estático. |
 | `MAX_ITERATIONS` | No | `25` | Tope de iteraciones herramienta ↔ modelo por turno (CA1). |
 | `MAX_SESSION_TOKENS` | No | `200000` | Tope de tokens acumulados por sesión. |
@@ -97,7 +97,7 @@ La aplicación funciona como un servicio Node único sin base de datos externa (
 
 - **Build Command**: `npm install`
 - **Start Command**: `npm start`
-- **Variables de entorno en la nube**: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-2.5-flash` (y `PORT` provisto automáticamente por la plataforma).
+- **Variables de entorno en la nube**: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite` (y `PORT` provisto automáticamente por la plataforma).
 - **Alternativa rápida con túnel durante la defensa**: levantar `npm run dev` en local y exponer `http://localhost:3000` mediante `cloudflared tunnel --url http://localhost:3000`.
 
 **Link de prueba:** _Pendiente de configurar tras el despliegue en tu cuenta (agregar URL pública aquí antes de entregar)._

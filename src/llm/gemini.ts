@@ -59,7 +59,7 @@ export class GeminiAdapter implements LLMAdapter {
 
   constructor(config: GeminiConfig = {}) {
     this.apiKey = (config.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-    this.modelName = (config.model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash").trim();
+    this.modelName = (config.model ?? process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim();
     const rawTimeout = Number(config.timeoutMs ?? process.env.LLM_TIMEOUT_MS ?? 45000);
     this.timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 45000;
   }
@@ -145,30 +145,44 @@ export class GeminiAdapter implements LLMAdapter {
       this.modelName,
     )}:generateContent`;
 
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": this.apiKey,
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (err) {
-      if (err instanceof Error && err.name === "TimeoutError") {
-        throw new Error(`Tiempo de espera agotado (${this.timeoutMs} ms) consultando Gemini.`);
+    const maxRetries = 2;
+    let response: Response | undefined;
+    let body: GeminiApiResponse | undefined;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": this.apiKey,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (err) {
+        if (err instanceof Error && err.name === "TimeoutError") {
+          throw new Error(`Tiempo de espera agotado (${this.timeoutMs} ms) consultando Gemini.`);
+        }
+        const message = err instanceof Error ? err.message : "Error de red";
+        throw new Error(`No fue posible conectar con Gemini: ${message}`);
       }
-      const message = err instanceof Error ? err.message : "Error de red";
-      throw new Error(`No fue posible conectar con Gemini: ${message}`);
+
+      try {
+        body = (await response.json()) as GeminiApiResponse;
+      } catch {
+        throw new Error(`Respuesta inválida del proveedor Gemini (HTTP ${response.status}).`);
+      }
+
+      if ((response.status === 429 || response.status === 503) && attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 1000));
+        continue;
+      }
+      break;
     }
 
-    let body: GeminiApiResponse;
-    try {
-      body = (await response.json()) as GeminiApiResponse;
-    } catch {
-      throw new Error(`Respuesta inválida del proveedor Gemini (HTTP ${response.status}).`);
+    if (!response || !body) {
+      throw new Error("Sin respuesta del proveedor Gemini.");
     }
 
     if (!response.ok || body.error) {

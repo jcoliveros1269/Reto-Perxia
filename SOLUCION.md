@@ -48,7 +48,7 @@ El registro maestro de contratos vigentes de Periferia lleva congelado desde el 
 ---
 
 ## 4. Elección del modelo y costo estimado
-- **Proveedor y modelo**: **Google Gemini (`gemini-2.5-flash`)** vía Google AI Studio (`v1beta/models/gemini-2.5-flash:generateContent`).
+- **Proveedor y modelo**: **Google Gemini (`gemini-3.5-flash-lite`)** vía Google AI Studio (`v1beta/models/gemini-3.5-flash-lite:generateContent`, configurable mediante `GEMINI_MODEL`, por ejemplo `gemini-3.8-flash`).
 - **Por qué**: soporta nativamente *function calling* estructurado, maneja ventanas largas para varios contratos por lote, tiene baja latencia y un costo muy inferior frente a modelos frontier pesados para tareas administrativas deterministas donde el pesado del parsing vive en las herramientas.
 - **Costo estimado por lote de 6 mensajes (y por contrato)**:
   - Un turno completo de procesamiento del buzón (6 mensajes + herramientas + resumen) consume aproximadamente **12,000 a 18,000 tokens de entrada acumulados** y **1,200 a 2,000 tokens de salida** (~6–8 iteraciones del ciclo).
